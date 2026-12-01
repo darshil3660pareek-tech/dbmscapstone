@@ -1,0 +1,64 @@
+Pager usage is off.
+SELECT menu_id AS m FROM menu WHERE menu_date = CURRENT_DATE + 11 
+SELECT stock_qty AS paneer_seen_by_b FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_seen_by_b 
+------------------
+          151.978
+(1 row)
+
+==== PART 1 ====
+BEGIN;
+BEGIN
+SELECT clock_timestamp() AS b_waiting_since;
+         b_waiting_since          
+----------------------------------
+ 2026-12-01 01:45:35.369286+05:30
+(1 row)
+
+CALL sp_prepare_dish(186, 'MATARPANEER', 500, 'ST02', NULL);
+psql:07_concurrency_session_B.sql:12: ERROR:  INSUFFICIENT_STOCK: Paneer needs 25.000 KG but only 1.548 KG in store
+CONTEXT:  PL/pgSQL function trg_fn_stock_movement_apply() line 6 at RAISE
+SQL statement "INSERT INTO stock_movement(ingredient_id, qty_change, movement_type, ref_prep)
+        VALUES (r.ingredient_id, -round(r.qty_per_portion * p_portions, 3), 'CONSUMPTION', p_prep_id)"
+PL/pgSQL function sp_prepare_dish(integer,text,integer,text,integer) line 19 at SQL statement
+ROLLBACK;
+ROLLBACK
+SELECT clock_timestamp() AS b_done;
+              b_done              
+----------------------------------
+ 2026-12-01 01:45:38.381311+05:30
+(1 row)
+
+SELECT stock_qty AS paneer_final FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_final 
+--------------
+        1.548
+(1 row)
+
+==== PART 2 ====
+SELECT pg_sleep(1);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+BEGIN;
+BEGIN
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type) SELECT ingredient_id, -0.1, 'ADJUSTMENT' FROM ingredient WHERE ingredient_code = 'PANEER';
+INSERT 0 1
+SELECT pg_sleep(2);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type) SELECT ingredient_id, -0.1, 'ADJUSTMENT' FROM ingredient WHERE ingredient_code = 'ONION';
+psql:07_concurrency_session_B.sql:26: ERROR:  deadlock detected
+DETAIL:  Process 3109 waits for ShareLock on transaction 8380; blocked by process 3107.
+Process 3107 waits for ShareLock on transaction 8381; blocked by process 3109.
+HINT:  See server log for query details.
+CONTEXT:  while locking tuple (25,19) in relation "ingredient"
+SQL statement "SELECT stock_qty, name, unit                              FROM ingredient WHERE ingredient_id = NEW.ingredient_id FOR UPDATE"
+PL/pgSQL function trg_fn_stock_movement_apply() line 4 at SQL statement
+ROLLBACK;
+ROLLBACK

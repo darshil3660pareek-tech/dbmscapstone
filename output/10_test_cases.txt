@@ -1,0 +1,62 @@
+psql:10_test_cases.sql:37: NOTICE:  PASS | TC-01 | Positive | Cook prepares 100 portions of Dal Tadka
+
+psql:10_test_cases.sql:40: NOTICE:  PASS | TC-02 | Positive | One CONSUMPTION ledger row per recipe ingredient was written
+
+psql:10_test_cases.sql:42: NOTICE:  PASS | TC-03 | Positive | TOOR stock fell by exactly 100 x 0.04 kg = 4 kg
+
+psql:10_test_cases.sql:44: NOTICE:  PASS | TC-04 | Positive | Recording service (85 served, 5 plate waste) creates consumption + leftover 15 + plate 5
+
+psql:10_test_cases.sql:46: NOTICE:  PASS | TC-05 | Positive | ... and v_item_balance shows prepared 100 / served 85 / leftover 15 / waste 20 %
+
+psql:10_test_cases.sql:48: NOTICE:  PASS | TC-06 | Positive | Forecast function returns a positive number of portions for Dal Tadka at lunch
+
+psql:10_test_cases.sql:50: NOTICE:  PASS | TC-07 | Positive | Student on the LUNCH plan can swipe at lunch
+
+psql:10_test_cases.sql:54: NOTICE:  PASS | TC-08 | Negative | MANDATORY: 5000 portions of Paneer Butter Masala -> INSUFFICIENT_STOCK → rejected: INSUFFICIENT_STOCK: Tomato needs 200.000 KG but only 148.426 KG in store
+
+psql:10_test_cases.sql:56: NOTICE:  PASS | TC-09 | Negative | Dish that is not on the menu cannot be prepared → rejected: Dish KHEER is not on menu 187
+
+psql:10_test_cases.sql:58: NOTICE:  PASS | TC-10 | Negative | Counter server (ST06) is not allowed to cook → rejected: Staff ST06 is not allowed to cook
+
+psql:10_test_cases.sql:60: NOTICE:  PASS | TC-11 | Negative | Serving more portions than prepared is rejected → rejected: Served 150 portions but only 100 were prepared
+
+psql:10_test_cases.sql:63: NOTICE:  PASS | TC-12 | Negative | Plate waste larger than portions served is rejected → rejected: Plate waste (505.0 portions) cannot exceed portions served (85)
+
+psql:10_test_cases.sql:65: NOTICE:  PASS | TC-13 | Negative | LUNCH-plan student cannot swipe at breakfast (eligibility trigger) → rejected: NOT_ELIGIBLE: student 1 has no active plan that includes BREAKFAST on 2026-12-21
+
+psql:10_test_cases.sql:67: NOTICE:  PASS | TC-14 | Negative | Second swipe at the same meal violates PRIMARY KEY (menu_id, student_id) → rejected: duplicate key value violates unique constraint "meal_attendance_pkey"
+
+psql:10_test_cases.sql:69: NOTICE:  PASS | TC-15 | Negative | Direct UPDATE of stock_qty is blocked (ledger only) → rejected: stock_qty of Basmati Rice can only change through STOCK_MOVEMENT (insert an ADJU
+
+psql:10_test_cases.sql:71: NOTICE:  PASS | TC-16 | Negative | A RECEIVED purchase order cannot be received again → rejected: PO PO-00001 not found or not in ORDERED state
+
+psql:10_test_cases.sql:73: NOTICE:  PASS | TC-17 | Negative | A RECEIVED purchase order cannot be set back to ORDERED → rejected: A received purchase order cannot be changed back to ORDERED
+
+psql:10_test_cases.sql:77: NOTICE:  PASS | TC-18 | Integrity | Second LUNCH menu on the same date violates UNIQUE(menu_date, meal_type) → rejected: duplicate key value violates unique constraint "uq_menu_date_meal"
+
+psql:10_test_cases.sql:79: NOTICE:  PASS | TC-19 | Integrity | Same dish twice in a menu violates composite PRIMARY KEY → rejected: duplicate key value violates unique constraint "menu_item_pkey"
+
+psql:10_test_cases.sql:81: NOTICE:  PASS | TC-20 | Integrity | Recipe quantity must be positive (CHECK) → rejected: new row for relation "recipe" violates check constraint "recipe_qty_per_portion_
+
+psql:10_test_cases.sql:83: NOTICE:  PASS | TC-21 | Integrity | Malformed GSTIN violates CHECK → rejected: new row for relation "supplier" violates check constraint "supplier_gstin_check"
+
+psql:10_test_cases.sql:85: NOTICE:  PASS | TC-22 | Integrity | A CONSUMPTION movement with a positive quantity violates CHECK chk_sign → rejected: new row for relation "stock_movement" violates check constraint "chk_sign"
+
+psql:10_test_cases.sql:87: NOTICE:  PASS | TC-23 | Integrity | Preparation for a dish not on that menu violates the composite FOREIGN KEY → rejected: insert or update on table "food_preparation" violates foreign key constraint "fo
+
+psql:10_test_cases.sql:89: NOTICE:  PASS | TC-24 | Integrity | Subscription ending before it starts violates CHECK → rejected: new row for relation "subscription" violates check constraint "chk_sub_dates"
+
+psql:10_test_cases.sql:91: NOTICE:  PASS | TC-25 | Integrity | RECEIVED purchase without received_date violates CHECK → rejected: new row for relation "purchase" violates check constraint "chk_received"
+
+psql:10_test_cases.sql:96: NOTICE:  PASS | TC-26 | Transaction | Failed paneer batch (TC-08) left no preparation row and ONION stock unchanged (atomicity)
+
+psql:10_test_cases.sql:98: NOTICE:  PASS | TC-27 | Transaction | Ledger is consistent: SUM(stock_movement) = stock_qty for every ingredient
+
+psql:10_test_cases.sql:108: NOTICE:  PASS | TC-28 | Transaction | Deleting a preparation reverses its stock effect (cascade + reversal trigger)
+
+psql:10_test_cases.sql:119: NOTICE:  PASS | TC-29 | Transaction | Cursor re-order procedure raises a PO line for an ingredient below reorder level
+
+psql:10_test_cases.sql:141: NOTICE:  PASS | TC-30 | Concurrency | A 2nd session cannot draw TOOR while this transaction holds its row lock (waits -> lock timeout)
+
+psql:10_test_cases.sql:143: NOTICE:  PASS | TC-31 | Concurrency | No ingredient balance is negative anywhere
+

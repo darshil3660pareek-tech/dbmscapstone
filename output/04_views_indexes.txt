@@ -1,0 +1,19 @@
+---- EXPLAIN before index: consumption of one ingredient in the last 14 days ----
+                                                           QUERY PLAN                                                           
+--------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Seq Scan on stock_movement
+         Filter: ((ingredient_id = 17) AND ((movement_type)::text = 'CONSUMPTION'::text) AND (moved_at >= (CURRENT_DATE - 14)))
+(3 rows)
+
+---- EXPLAIN after index (covering index -> index-only scan possible) ----
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
+ Aggregate
+   ->  Bitmap Heap Scan on stock_movement
+         Recheck Cond: ((ingredient_id = 17) AND (moved_at >= (CURRENT_DATE - 14)))
+         Filter: ((movement_type)::text = 'CONSUMPTION'::text)
+         ->  Bitmap Index Scan on idx_movement_ing_time
+               Index Cond: ((ingredient_id = 17) AND (moved_at >= (CURRENT_DATE - 14)))
+(6 rows)
+

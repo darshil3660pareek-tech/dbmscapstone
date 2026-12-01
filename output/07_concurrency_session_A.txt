@@ -1,0 +1,71 @@
+Pager usage is off.
+BEGIN;
+BEGIN
+DELETE FROM food_preparation WHERE menu_id IN (SELECT menu_id FROM menu WHERE menu_date = CURRENT_DATE + 11);
+DELETE 0
+DELETE FROM menu WHERE menu_date = CURRENT_DATE + 11;
+DELETE 0
+INSERT INTO menu(menu_date, meal_type) VALUES (CURRENT_DATE + 11, 'DINNER');
+INSERT 0 1
+INSERT INTO menu_item(menu_id, dish_id, forecast_portions)
+SELECT m.menu_id, d.dish_id, 100 FROM menu m, dish d WHERE m.menu_date = CURRENT_DATE + 11 AND d.dish_code IN ('PANEERBM','MATARPANEER');
+INSERT 0 2
+COMMIT;
+COMMIT
+SELECT menu_id AS m FROM menu WHERE menu_date = CURRENT_DATE + 11 
+SELECT floor((stock_qty - 1.5) / 0.07)::int AS portions_a, stock_qty AS paneer_start FROM ingredient WHERE ingredient_code = 'PANEER' 
+A: paneer in store = 151.978 kg; A will cook 2149 portions of Paneer Butter Masala (0.07 kg each)
+==== PART 1 ====
+BEGIN;
+BEGIN
+CALL sp_prepare_dish(186, 'PANEERBM', 2149, 'ST01', NULL);
+ p_prep_id 
+-----------
+       757
+(1 row)
+
+SELECT pg_sleep(4);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+COMMIT;
+COMMIT
+SELECT stock_qty AS paneer_after_a FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_after_a 
+----------------
+          1.548
+(1 row)
+
+==== PART 2: deadlock with hand-written ADJUSTMENT rows in opposite order ====
+BEGIN;
+BEGIN
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type) SELECT ingredient_id, -0.1, 'ADJUSTMENT' FROM ingredient WHERE ingredient_code = 'ONION';
+INSERT 0 1
+SELECT pg_sleep(2);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type) SELECT ingredient_id, -0.1, 'ADJUSTMENT' FROM ingredient WHERE ingredient_code = 'PANEER';
+INSERT 0 1
+ROLLBACK;
+ROLLBACK
+A: part 2 finished – one of the two sessions shows "deadlock detected". sp_prepare_dish avoids this by locking in ingredient_id order.
+==== Clean-up: deleting the demo batch reverses its ledger rows (stock restored) ====
+SELECT pg_sleep(2);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+DELETE FROM food_preparation WHERE menu_id = 186;
+DELETE 1
+SELECT stock_qty AS paneer_restored FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_restored 
+-----------------
+         151.978
+(1 row)
+

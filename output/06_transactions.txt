@@ -1,0 +1,244 @@
+Pager usage is off.
+BEGIN;
+BEGIN
+DELETE FROM food_waste       WHERE menu_id IN (SELECT menu_id FROM menu WHERE menu_date = CURRENT_DATE + 10);
+DELETE 0
+DELETE FROM consumption      WHERE menu_id IN (SELECT menu_id FROM menu WHERE menu_date = CURRENT_DATE + 10);
+DELETE 0
+DELETE FROM food_preparation WHERE menu_id IN (SELECT menu_id FROM menu WHERE menu_date = CURRENT_DATE + 10);
+DELETE 0
+DELETE FROM meal_attendance  WHERE menu_id IN (SELECT menu_id FROM menu WHERE menu_date = CURRENT_DATE + 10);
+DELETE 0
+DELETE FROM stock_movement   WHERE ref_purchase IN (SELECT purchase_id FROM purchase WHERE po_number LIKE 'PO-DEMO%');
+DELETE 0
+DELETE FROM purchase         WHERE po_number LIKE 'PO-DEMO%';
+DELETE 0
+DELETE FROM menu             WHERE menu_date = CURRENT_DATE + 10;
+DELETE 0
+COMMIT;
+COMMIT
+INSERT INTO menu(menu_date, meal_type) VALUES (CURRENT_DATE + 10, 'LUNCH') RETURNING menu_id AS m 
+INSERT 0 1
+INSERT INTO menu_item(menu_id, dish_id, forecast_portions)
+SELECT 185, dish_id, 150 FROM dish WHERE dish_code IN ('RICE','DALTADKA','PANEERBM','ROTI');
+INSERT 0 4
+---- stock BEFORE the demos ----
+SELECT ingredient_code, stock_qty FROM ingredient WHERE ingredient_code IN ('RICE','TOOR','ONION','TOMATO','PANEER','GHEE') ORDER BY ingredient_id;
+ ingredient_code | stock_qty 
+-----------------+-----------
+ RICE            |   251.524
+ TOOR            |    55.736
+ ONION           |    93.666
+ TOMATO          |   157.776
+ PANEER          |   111.778
+ GHEE            |    45.271
+(6 rows)
+
+#### T1  Prepare 150 portions of Dal Tadka: preparation + 5 ledger rows + stock updates in ONE transaction (COMMIT)
+BEGIN;
+BEGIN
+CALL sp_prepare_dish(185, 'DALTADKA', 150, 'ST01', NULL);
+ p_prep_id 
+-----------
+       751
+(1 row)
+
+COMMIT;
+COMMIT
+SELECT i.ingredient_code, sm.qty_change, sm.movement_type, i.stock_qty AS stock_after
+FROM stock_movement sm JOIN ingredient i USING (ingredient_id) JOIN food_preparation p ON p.prep_id = sm.ref_prep
+WHERE p.menu_id = 185 ORDER BY i.ingredient_id;
+ ingredient_code | qty_change | movement_type | stock_after 
+-----------------+------------+---------------+-------------
+ TOOR            |     -6.000 | CONSUMPTION   |      49.736
+ ONION           |     -1.500 | CONSUMPTION   |      92.166
+ TOMATO          |     -2.250 | CONSUMPTION   |     155.526
+ GHEE            |     -0.600 | CONSUMPTION   |      44.671
+ SPICES          |     -0.150 | CONSUMPTION   |      13.948
+(5 rows)
+
+#### T2  MANDATORY – 3000 portions of Paneer Butter Masala: PANEER is insufficient -> the WHOLE operation rolls back
+SELECT stock_qty AS onion_before FROM ingredient WHERE ingredient_code = 'ONION' 
+BEGIN;
+BEGIN
+CALL sp_prepare_dish(185, 'PANEERBM', 3000, 'ST02', NULL);
+psql:06_transactions.sql:43: ERROR:  INSUFFICIENT_STOCK: Paneer needs 210.000 KG but only 111.778 KG in store
+CONTEXT:  PL/pgSQL function trg_fn_stock_movement_apply() line 6 at RAISE
+SQL statement "INSERT INTO stock_movement(ingredient_id, qty_change, movement_type, ref_prep)
+        VALUES (r.ingredient_id, -round(r.qty_per_portion * p_portions, 3), 'CONSUMPTION', p_prep_id)"
+PL/pgSQL function sp_prepare_dish(integer,text,integer,text,integer) line 19 at SQL statement
+ROLLBACK;
+ROLLBACK
+SELECT 92.166 AS onion_before, stock_qty AS onion_after_rollback,
+       (SELECT count(*) FROM food_preparation p JOIN dish d USING (dish_id) WHERE p.menu_id = 185 AND d.dish_code = 'PANEERBM') AS paneer_batches_saved
+FROM ingredient WHERE ingredient_code = 'ONION';
+ onion_before | onion_after_rollback | paneer_batches_saved 
+--------------+----------------------+----------------------
+       92.166 |               92.166 |                    0
+(1 row)
+
+#### T3  SAVEPOINT in a multi-step preparation plan: rice + roti kept, failed paneer batch undone, smaller batch cooked
+BEGIN;
+BEGIN
+CALL sp_prepare_dish(185, 'RICE', 160, 'ST03', NULL);
+ p_prep_id 
+-----------
+       753
+(1 row)
+
+CALL sp_prepare_dish(185, 'ROTI', 170, 'ST03', NULL);
+ p_prep_id 
+-----------
+       754
+(1 row)
+
+SAVEPOINT before_paneer;
+SAVEPOINT
+CALL sp_prepare_dish(185, 'PANEERBM', 3000, 'ST02', NULL);
+psql:06_transactions.sql:56: ERROR:  INSUFFICIENT_STOCK: Paneer needs 210.000 KG but only 111.778 KG in store
+CONTEXT:  PL/pgSQL function trg_fn_stock_movement_apply() line 6 at RAISE
+SQL statement "INSERT INTO stock_movement(ingredient_id, qty_change, movement_type, ref_prep)
+        VALUES (r.ingredient_id, -round(r.qty_per_portion * p_portions, 3), 'CONSUMPTION', p_prep_id)"
+PL/pgSQL function sp_prepare_dish(integer,text,integer,text,integer) line 19 at SQL statement
+ROLLBACK TO SAVEPOINT before_paneer;
+ROLLBACK
+CALL sp_prepare_dish(185, 'PANEERBM', 140, 'ST02', NULL);
+ p_prep_id 
+-----------
+       756
+(1 row)
+
+RELEASE SAVEPOINT before_paneer;
+RELEASE
+COMMIT;
+COMMIT
+SELECT d.dish_code, p.batch_no, p.portions, s.staff_code FROM food_preparation p JOIN dish d USING (dish_id) JOIN staff s ON s.staff_id = p.prepared_by
+WHERE p.menu_id = 185 ORDER BY p.prep_id;
+ dish_code | batch_no | portions | staff_code 
+-----------+----------+----------+------------
+ DALTADKA  |        1 |      150 | ST01
+ RICE      |        1 |      160 | ST03
+ ROTI      |        1 |      170 | ST03
+ PANEERBM  |        1 |      140 | ST02
+(4 rows)
+
+#### T4  Service closes: consumption + leftover + plate waste recorded; served > prepared is rejected
+BEGIN;
+BEGIN
+CALL sp_record_service(185, 'DALTADKA', 400, 0);
+psql:06_transactions.sql:68: ERROR:  Served 400 portions but only 150 were prepared
+CONTEXT:  PL/pgSQL function trg_fn_consumption_check() line 6 at RAISE
+SQL statement "INSERT INTO consumption(menu_id, dish_id, portions_served, recorded_at) VALUES (p_menu_id, v_dish, p_served, now())
+    ON CONFLICT (menu_id, dish_id) DO UPDATE SET portions_served = EXCLUDED.portions_served, recorded_at = EXCLUDED.recorded_at"
+PL/pgSQL function sp_record_service(integer,text,integer,numeric) line 5 at SQL statement
+ROLLBACK;
+ROLLBACK
+BEGIN;
+BEGIN
+CALL sp_record_service(185, 'DALTADKA', 128, 9);
+CALL
+CALL sp_record_service(185, 'RICE', 151, 12);
+CALL
+CALL sp_record_service(185, 'ROTI', 160, 6);
+CALL
+CALL sp_record_service(185, 'PANEERBM', 140, 3);
+CALL
+COMMIT;
+COMMIT
+SELECT dish_code, prepared, served, leftover, plate_waste, waste_pct FROM v_item_balance WHERE menu_date = CURRENT_DATE + 10;
+ dish_code | prepared | served | leftover | plate_waste | waste_pct 
+-----------+----------+--------+----------+-------------+-----------
+ DALTADKA  |      150 |    128 |     22.0 |         9.0 |      20.7
+ ROTI      |      170 |    160 |     10.0 |         6.0 |       9.4
+ PANEERBM  |      140 |    140 |        0 |         3.0 |       2.1
+ RICE      |      160 |    151 |      9.0 |        12.0 |      13.1
+(4 rows)
+
+#### T5  Purchase order received -> stock increased by trigger (COMMIT)
+BEGIN;
+BEGIN
+INSERT INTO purchase(po_number, supplier_id, ordered_by, order_date)
+SELECT 'PO-DEMO-1', supplier_id, 9, CURRENT_DATE FROM supplier WHERE supplier_code = 'SUP03' RETURNING purchase_id AS po 
+INSERT 0 1
+INSERT INTO purchase_line(purchase_id, ingredient_id, qty, unit_price)
+SELECT 81, ingredient_id, 50, unit_cost FROM ingredient WHERE ingredient_code IN ('PANEER','GHEE');
+INSERT 0 2
+COMMIT;
+COMMIT
+SELECT stock_qty AS paneer_before_receipt FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_before_receipt 
+-----------------------
+               101.978
+(1 row)
+
+BEGIN;
+BEGIN
+CALL sp_receive_purchase('PO-DEMO-1');
+CALL
+COMMIT;
+COMMIT
+SELECT stock_qty AS paneer_after_receipt FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_after_receipt 
+----------------------
+              151.978
+(1 row)
+
+#### T6  Direct stock edit is blocked; corrections must go through an ADJUSTMENT ledger row
+BEGIN;
+BEGIN
+UPDATE ingredient SET stock_qty = 9999 WHERE ingredient_code = 'SUGAR';
+psql:06_transactions.sql:97: ERROR:  stock_qty of Sugar can only change through STOCK_MOVEMENT (insert an ADJUSTMENT instead)
+CONTEXT:  PL/pgSQL function trg_fn_ingredient_guard() line 4 at RAISE
+ROLLBACK;
+ROLLBACK
+BEGIN;
+BEGIN
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type)
+SELECT ingredient_id, -0.5, 'ADJUSTMENT' FROM ingredient WHERE ingredient_code = 'SUGAR';
+INSERT 0 1
+SELECT ingredient_code, stock_qty FROM ingredient WHERE ingredient_code = 'SUGAR';
+ ingredient_code | stock_qty 
+-----------------+-----------
+ SUGAR           |    93.084
+(1 row)
+
+ROLLBACK;
+ROLLBACK
+#### T7  Eligibility trigger: a student without a plan cannot be counted at a meal
+BEGIN;
+BEGIN
+INSERT INTO meal_attendance(menu_id, student_id, scanned_at)
+SELECT 185, st.student_id, now() FROM student st WHERE NOT EXISTS (SELECT 1 FROM subscription s WHERE s.student_id = st.student_id) LIMIT 1;
+psql:06_transactions.sql:110: ERROR:  NOT_ELIGIBLE: student 23 has no active plan that includes LUNCH on 2026-12-11
+CONTEXT:  PL/pgSQL function trg_fn_attendance_check() line 8 at RAISE
+ROLLBACK;
+ROLLBACK
+#### T8  Cursor procedure: purchase orders for every ingredient below reorder level (inspect, then ROLLBACK)
+BEGIN;
+BEGIN
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type)            -- simulate a big stock-take loss of TEA
+SELECT ingredient_id, -(stock_qty - 0.5), 'ADJUSTMENT' FROM ingredient WHERE ingredient_code = 'TEA';
+INSERT 0 1
+CALL sp_generate_reorders('ST09', NULL);
+ p_lines 
+---------
+       1
+(1 row)
+
+SELECT p.po_number, s.name AS supplier, i.name AS ingredient, pl.qty FROM purchase p JOIN supplier s USING (supplier_id)
+JOIN purchase_line pl USING (purchase_id) JOIN ingredient i USING (ingredient_id) WHERE p.po_number LIKE 'PO-AUTO%';
+    po_number     |    supplier     | ingredient |  qty  
+------------------+-----------------+------------+-------
+ PO-AUTO-261201-7 | Metro Wholesale | Tea Leaves | 5.500
+(1 row)
+
+ROLLBACK;
+ROLLBACK
+---- ledger consistency check: SUM(ledger) = stock_qty for every ingredient (expect 0 rows) ----
+SELECT i.ingredient_code, i.stock_qty, SUM(sm.qty_change) AS ledger_sum
+FROM ingredient i JOIN stock_movement sm USING (ingredient_id)
+GROUP BY i.ingredient_id HAVING round(SUM(sm.qty_change), 3) <> round(i.stock_qty, 3);
+ ingredient_code | stock_qty | ledger_sum 
+-----------------+-----------+------------
+(0 rows)
+

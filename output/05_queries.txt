@@ -1,0 +1,482 @@
+Pager usage is off.
+Null display is "—".
+== Q1  DAILY FOOD-WASTE PERCENTAGE for the last 14 days (CTE) – checked against fn_daily_waste_pct
+WITH d AS (
+  SELECT m.menu_date, SUM(p.portions) AS prepared
+  FROM food_preparation p JOIN menu m USING (menu_id) WHERE m.menu_date >= CURRENT_DATE - 14 GROUP BY 1),
+w AS (
+  SELECT m.menu_date, SUM(w.portions) AS wasted FROM food_waste w JOIN menu m USING (menu_id)
+  WHERE m.menu_date >= CURRENT_DATE - 14 AND w.waste_type IN ('OVERPRODUCTION','PLATE','SPOILED') GROUP BY 1)
+SELECT d.menu_date, to_char(d.menu_date, 'Dy') AS dow, d.prepared, w.wasted,
+       ROUND(100.0 * w.wasted / d.prepared, 2) AS waste_pct, fn_daily_waste_pct(d.menu_date) AS via_function
+FROM d JOIN w USING (menu_date) ORDER BY d.menu_date;
+ menu_date  | dow | prepared | wasted | waste_pct | via_function 
+------------+-----+----------+--------+-----------+--------------
+ 2026-11-17 | Tue |      884 |  159.6 |     18.05 |        18.05
+ 2026-11-18 | Wed |      965 |   93.2 |      9.66 |         9.66
+ 2026-11-19 | Thu |      949 |  181.4 |     19.11 |        19.11
+ 2026-11-20 | Fri |     1034 |  226.5 |     21.91 |        21.91
+ 2026-11-21 | Sat |     1002 |  401.5 |     40.07 |        40.07
+ 2026-11-22 | Sun |     1016 |  382.9 |     37.69 |        37.69
+ 2026-11-23 | Mon |      932 |  153.5 |     16.47 |        16.47
+ 2026-11-24 | Tue |      907 |  143.4 |     15.81 |        15.81
+ 2026-11-25 | Wed |      930 |  123.8 |     13.31 |        13.31
+ 2026-11-26 | Thu |      956 |  140.3 |     14.68 |        14.68
+ 2026-11-27 | Fri |     1022 |  171.2 |     16.75 |        16.75
+ 2026-11-28 | Sat |     1015 |  379.7 |     37.41 |        37.41
+ 2026-11-29 | Sun |      983 |  351.0 |     35.71 |        35.71
+ 2026-11-30 | Mon |      947 |  136.1 |     14.37 |        14.37
+ 2026-12-01 | Tue |      557 |   63.5 |     11.40 |        11.40
+(15 rows)
+
+== Q2  Dishes with the HIGHEST AVERAGE WASTE (avg of per-meal waste %), at least 5 servings
+SELECT dish_name, course, count(*) AS servings, ROUND(AVG(waste_pct), 1) AS avg_waste_pct,
+       RANK() OVER (ORDER BY AVG(waste_pct) DESC) AS waste_rank
+FROM v_item_balance WHERE prepared > 0 GROUP BY dish_name, course HAVING count(*) >= 5
+ORDER BY avg_waste_pct DESC LIMIT 10;
+    dish_name    |  course  | servings | avg_waste_pct | waste_rank 
+-----------------+----------+----------+---------------+------------
+ Lauki Chana Dal | SIDE     |       17 |          47.7 |          1
+ Cabbage Poriyal | SIDE     |       17 |          47.2 |          2
+ Rava Upma       | MAIN     |       19 |          38.8 |          3
+ Moong Dal       | MAIN     |       50 |          35.4 |          4
+ Samosa          | SNACK    |       13 |          23.7 |          5
+ Onion Pakoda    | SNACK    |       12 |          23.6 |          6
+ Boondi Raita    | SIDE     |       22 |          23.3 |          7
+ Kanda Poha      | MAIN     |       16 |          21.6 |          8
+ Aloo Gobi       | SIDE     |       20 |          20.9 |          9
+ Masala Tea      | BEVERAGE |       35 |          20.8 |         10
+(10 rows)
+
+== Q3  PREPARED vs CONSUMED per dish, with forecast accuracy (MAPE)
+SELECT dish_name, SUM(prepared) AS prepared, SUM(served) AS consumed, SUM(prepared) - SUM(served) AS surplus,
+       ROUND(100.0 * SUM(served) / NULLIF(SUM(prepared), 0), 1) AS consumed_pct,
+       ROUND(AVG(100.0 * abs(forecast_portions - served) / NULLIF(served, 0)), 1) AS forecast_mape_pct
+FROM v_item_balance WHERE prepared > 0 GROUP BY dish_name ORDER BY surplus DESC LIMIT 12;
+      dish_name       | prepared | consumed | surplus | consumed_pct | forecast_mape_pct 
+----------------------+----------+----------+---------+--------------+-------------------
+ Moong Dal            |     3957 |     2802 |    1155 |         70.8 |              22.0
+ Tawa Roti (x3)       |     6455 |     5553 |     902 |         86.0 |              25.3
+ Gulab Jamun (x2)     |     5117 |     4365 |     752 |         85.3 |              16.5
+ Steamed Rice         |     3061 |     2668 |     393 |         87.2 |              17.0
+ Jeera Rice           |     2311 |     1969 |     342 |         85.2 |              14.7
+ Dal Tadka            |     2411 |     2134 |     277 |         88.5 |              16.1
+ Paneer Butter Masala |     1334 |     1103 |     231 |         82.7 |              17.4
+ Cabbage Poriyal      |      692 |      469 |     223 |         67.8 |              22.9
+ Lauki Chana Dal      |      609 |      414 |     195 |         68.0 |              14.7
+ Rava Upma            |      576 |      396 |     180 |         68.8 |              20.6
+ Chole                |     1141 |      963 |     178 |         84.4 |              12.1
+ Rice Kheer           |     1146 |      976 |     170 |         85.2 |              12.1
+(12 rows)
+
+== Q4  RANK menu items by waste within each course (DENSE_RANK PARTITION BY)
+SELECT course, dish_name, waste_pct, DENSE_RANK() OVER (PARTITION BY course ORDER BY waste_pct DESC) AS rank_in_course
+FROM v_dish_waste ORDER BY course, rank_in_course;
+  course  |      dish_name       | waste_pct | rank_in_course 
+----------+----------------------+-----------+----------------
+ BEVERAGE | Masala Tea           |      20.7 |              1
+ BEVERAGE | Filter Coffee        |      18.3 |              2
+ BREAD    | Aloo Paratha         |      21.4 |              1
+ BREAD    | Tawa Roti (x3)       |      18.2 |              2
+ DESSERT  | Suji Sheera          |      20.5 |              1
+ DESSERT  | Rice Kheer           |      18.3 |              2
+ DESSERT  | Gulab Jamun (x2)     |      16.5 |              3
+ MAIN     | Rava Upma            |      39.4 |              1
+ MAIN     | Moong Dal            |      36.1 |              2
+ MAIN     | Kanda Poha           |      22.3 |              3
+ MAIN     | Chole                |      20.9 |              4
+ MAIN     | Egg Curry            |      20.5 |              5
+ MAIN     | Bread Omelette       |      20.3 |              6
+ MAIN     | Paneer Butter Masala |      20.0 |              7
+ MAIN     | Rajma Masala         |      20.0 |              7
+ MAIN     | Dal Tadka            |      17.8 |              8
+ MAIN     | Palak Paneer         |      15.3 |              9
+ MAIN     | Chicken Curry        |      14.7 |             10
+ MAIN     | Matar Paneer         |      12.0 |             11
+ RICE     | Jeera Rice           |      21.0 |              1
+ RICE     | Steamed Rice         |      19.8 |              2
+ SIDE     | Lauki Chana Dal      |      47.9 |              1
+ SIDE     | Cabbage Poriyal      |      47.3 |              2
+ SIDE     | Boondi Raita         |      24.4 |              3
+ SIDE     | Aloo Gobi            |      21.3 |              4
+ SIDE     | Plain Curd           |      18.1 |              5
+ SIDE     | Boiled Eggs          |      18.0 |              6
+ SIDE     | Banana               |      17.3 |              7
+ SNACK    | Samosa               |      25.3 |              1
+ SNACK    | Onion Pakoda         |      24.5 |              2
+ SNACK    | Veg Noodles          |      20.8 |              3
+(31 rows)
+
+== Q5  Ingredients with RAPIDLY INCREASING consumption: week-over-week growth (LAG) > 20 % in each of the last 2 weeks
+WITH weekly AS (
+  SELECT i.name, date_trunc('week', sm.moved_at)::date AS week, -SUM(sm.qty_change) AS used
+  FROM stock_movement sm JOIN ingredient i USING (ingredient_id)
+  WHERE sm.movement_type = 'CONSUMPTION' AND sm.moved_at >= date_trunc('week', CURRENT_DATE) - INTERVAL '5 weeks'
+    AND sm.moved_at < date_trunc('week', CURRENT_DATE)
+  GROUP BY 1, 2),
+g AS (
+  SELECT name, week, used, ROUND(100.0 * (used / NULLIF(LAG(used) OVER (PARTITION BY name ORDER BY week), 0) - 1), 1) AS growth_pct
+  FROM weekly)
+SELECT name, string_agg(week || ': ' || round(used, 1) || ' (' || COALESCE(growth_pct::text, '–') || '%)', '  ' ORDER BY week) AS weekly_use
+FROM g GROUP BY name
+HAVING bool_and(growth_pct > 20) FILTER (WHERE week >= date_trunc('week', CURRENT_DATE) - INTERVAL '2 weeks')
+ORDER BY name;
+     name     |                                                           weekly_use                                                           
+--------------+--------------------------------------------------------------------------------------------------------------------------------
+ Bottle Gourd | 2026-10-26: 21.0 (–%)  2026-11-02: 3.7 (-82.3%)  2026-11-09: 8.5 (129.0%)  2026-11-16: 11.9 (39.4%)  2026-11-23: 19.6 (64.6%)
+ Kabuli Chana | 2026-10-26: 14.6 (–%)  2026-11-02: 13.3 (-9.3%)  2026-11-09: 1.1 (-92.0%)  2026-11-16: 1.5 (39.4%)  2026-11-23: 20.3 (1266.7%)
+(2 rows)
+
+== Q6  CTE: WEEKLY DEMAND TREND per meal (attendance) with change vs previous week
+WITH wk AS (
+  SELECT date_trunc('week', m.menu_date)::date AS week, m.meal_type, count(*) AS swipes
+  FROM meal_attendance a JOIN menu m USING (menu_id) GROUP BY 1, 2)
+SELECT week, meal_type, swipes, swipes - LAG(swipes) OVER (PARTITION BY meal_type ORDER BY week) AS change
+FROM wk ORDER BY meal_type, week;
+    week    | meal_type | swipes | change 
+------------+-----------+--------+--------
+ 2026-10-19 | BREAKFAST |    244 |      —
+ 2026-10-26 | BREAKFAST |    296 |     52
+ 2026-11-02 | BREAKFAST |    295 |     -1
+ 2026-11-09 | BREAKFAST |    289 |     -6
+ 2026-11-16 | BREAKFAST |    247 |    -42
+ 2026-11-23 | BREAKFAST |    269 |     22
+ 2026-11-30 | BREAKFAST |     79 |   -190
+ 2026-10-19 | DINNER    |    415 |      —
+ 2026-10-26 | DINNER    |    483 |     68
+ 2026-11-02 | DINNER    |    507 |     24
+ 2026-11-09 | DINNER    |    480 |    -27
+ 2026-11-16 | DINNER    |    467 |    -13
+ 2026-11-23 | DINNER    |    450 |    -17
+ 2026-11-30 | DINNER    |    136 |   -314
+ 2026-10-19 | LUNCH     |    577 |      —
+ 2026-10-26 | LUNCH     |    670 |     93
+ 2026-11-02 | LUNCH     |    693 |     23
+ 2026-11-09 | LUNCH     |    690 |     -3
+ 2026-11-16 | LUNCH     |    670 |    -20
+ 2026-11-23 | LUNCH     |    663 |     -7
+ 2026-11-30 | LUNCH     |    204 |   -459
+ 2026-10-19 | SNACKS    |    165 |      —
+ 2026-10-26 | SNACKS    |    196 |     31
+ 2026-11-02 | SNACKS    |    195 |     -1
+ 2026-11-09 | SNACKS    |    146 |    -49
+ 2026-11-16 | SNACKS    |    176 |     30
+ 2026-11-23 | SNACKS    |    154 |    -22
+ 2026-11-30 | SNACKS    |     51 |   -103
+(28 rows)
+
+== Q7  Daily KPI view (last 7 days)
+SELECT * FROM v_daily_kpi WHERE menu_date >= CURRENT_DATE - 7 ORDER BY menu_date;
+ menu_date  | meals_served_to_students | portions_prepared | portions_served | leftover_portions | plate_waste_portions | waste_pct | waste_cost_inr 
+------------+--------------------------+-------------------+-----------------+-------------------+----------------------+-----------+----------------
+ 2026-11-24 |                      229 |               907 |             813 |              94.0 |                 49.4 |     15.81 |           1126
+ 2026-11-25 |                      229 |               930 |             853 |              77.0 |                 46.8 |     13.31 |           1002
+ 2026-11-26 |                      242 |               956 |             863 |              93.0 |                 47.3 |     14.68 |            977
+ 2026-11-27 |                      245 |              1022 |             906 |             116.0 |                 55.2 |     16.75 |           1631
+ 2026-11-28 |                      180 |              1015 |             675 |             340.0 |                 39.7 |     37.41 |           3351
+ 2026-11-29 |                      185 |               983 |             674 |             309.0 |                 42.0 |     35.71 |           2744
+ 2026-11-30 |                      240 |               947 |             872 |              75.0 |                 61.1 |     14.37 |           1198
+ 2026-12-01 |                      230 |               557 |             526 |              31.0 |                 32.5 |     11.40 |            448
+(8 rows)
+
+== Q8  Weekday vs weekend: attendance and waste (the forecast ignores the weekend dip)
+SELECT CASE WHEN EXTRACT(ISODOW FROM menu_date) IN (6, 7) THEN 'Weekend' ELSE 'Weekday' END AS day_type,
+       ROUND(AVG(meals_served_to_students), 0) AS avg_daily_swipes, ROUND(AVG(waste_pct), 1) AS avg_waste_pct,
+       SUM(waste_cost_inr) AS total_waste_cost_inr
+FROM v_daily_kpi GROUP BY 1;
+ day_type | avg_daily_swipes | avg_waste_pct | total_waste_cost_inr 
+----------+------------------+---------------+----------------------
+ Weekday  |              248 |          16.2 |                36733
+ Weekend  |              185 |          35.6 |                36434
+(2 rows)
+
+== Q9  CORRELATED subquery: dishes whose waste % is above the average of their course
+SELECT dw.dish_name, dw.course, dw.waste_pct,
+       (SELECT ROUND(AVG(x.waste_pct), 1) FROM v_dish_waste x WHERE x.course = dw.course) AS course_avg
+FROM v_dish_waste dw WHERE dw.waste_pct > (SELECT AVG(x.waste_pct) FROM v_dish_waste x WHERE x.course = dw.course)
+ORDER BY dw.course, dw.waste_pct DESC;
+    dish_name    |  course  | waste_pct | course_avg 
+-----------------+----------+-----------+------------
+ Masala Tea      | BEVERAGE |      20.7 |       19.5
+ Aloo Paratha    | BREAD    |      21.4 |       19.8
+ Suji Sheera     | DESSERT  |      20.5 |       18.4
+ Rava Upma       | MAIN     |      39.4 |       21.6
+ Moong Dal       | MAIN     |      36.1 |       21.6
+ Kanda Poha      | MAIN     |      22.3 |       21.6
+ Jeera Rice      | RICE     |      21.0 |       20.4
+ Lauki Chana Dal | SIDE     |      47.9 |       27.8
+ Cabbage Poriyal | SIDE     |      47.3 |       27.8
+ Samosa          | SNACK    |      25.3 |       23.5
+ Onion Pakoda    | SNACK    |      24.5 |       23.5
+(11 rows)
+
+== Q10 SET OPERATIONS
+   a) dishes served at BOTH lunch and dinner (INTERSECT)
+SELECT d.dish_name FROM menu_item mi JOIN menu m USING (menu_id) JOIN dish d USING (dish_id) WHERE m.meal_type = 'LUNCH'
+INTERSECT
+SELECT d.dish_name FROM menu_item mi JOIN menu m USING (menu_id) JOIN dish d USING (dish_id) WHERE m.meal_type = 'DINNER' ORDER BY 1;
+      dish_name       
+----------------------
+ Aloo Gobi
+ Boondi Raita
+ Cabbage Poriyal
+ Chicken Curry
+ Chole
+ Dal Tadka
+ Gulab Jamun (x2)
+ Jeera Rice
+ Lauki Chana Dal
+ Matar Paneer
+ Moong Dal
+ Palak Paneer
+ Paneer Butter Masala
+ Rajma Masala
+ Steamed Rice
+ Tawa Roti (x3)
+(16 rows)
+
+   b) dishes on the menu that never had leftover (EXCEPT)
+SELECT d.dish_name FROM menu_item JOIN dish d USING (dish_id)
+EXCEPT
+SELECT d.dish_name FROM food_waste w JOIN dish d USING (dish_id) WHERE w.waste_type = 'OVERPRODUCTION';
+ dish_name 
+-----------
+(0 rows)
+
+   c) ingredients needing attention: below reorder level OR currently on order (UNION)
+SELECT name, 'BELOW REORDER' AS reason FROM ingredient WHERE stock_qty < reorder_level
+UNION
+SELECT i.name, 'ON ORDER ' || p.po_number FROM purchase_line pl JOIN purchase p USING (purchase_id) JOIN ingredient i USING (ingredient_id)
+WHERE p.status = 'ORDERED' ORDER BY 1;
+    name    |      reason       
+------------+-------------------
+ Curd       | ON ORDER PO-00079
+ Milk       | ON ORDER PO-00079
+ Onion      | ON ORDER PO-00080
+ Potato     | ON ORDER PO-00080
+ Tea Leaves | BELOW REORDER
+ Tomato     | ON ORDER PO-00080
+(6 rows)
+
+== Q11 LEFT JOIN anti-join: students with an active plan who have NOT eaten in the last 7 days (paying, not eating)
+SELECT st.roll_no, st.full_name, mp.plan_code
+FROM student st JOIN subscription s ON s.student_id = st.student_id AND CURRENT_DATE BETWEEN s.valid_from AND s.valid_to
+JOIN meal_plan mp USING (plan_id)
+LEFT JOIN (SELECT DISTINCT a.student_id FROM meal_attendance a JOIN menu m USING (menu_id) WHERE m.menu_date >= CURRENT_DATE - 7) r
+       ON r.student_id = st.student_id
+WHERE r.student_id IS NULL AND st.is_active;
+  roll_no  |   full_name   | plan_code 
+-----------+---------------+-----------
+ 24BTC0103 | Laksh Desai   | BL
+ 24BTC0130 | Aryan Agarwal | FULL
+ 24BTC0160 | Nidhi Nair    | FULL
+ 24BTC0190 | Rahul Reddy   | FULL
+ 24BTC0220 | Parth Verma   | FULL
+(5 rows)
+
+== Q12 FULL OUTER JOIN: preparation vs consumption records (data-quality check; only planned items expected)
+SELECT CASE WHEN p.menu_id IS NULL THEN 'served, never prepared' ELSE 'prepared, service not recorded' END AS issue, count(*)
+FROM (SELECT DISTINCT menu_id, dish_id FROM food_preparation) p
+FULL OUTER JOIN consumption c ON c.menu_id = p.menu_id AND c.dish_id = p.dish_id
+WHERE p.menu_id IS NULL OR c.menu_id IS NULL GROUP BY 1;
+ issue | count 
+-------+-------
+(0 rows)
+
+== Q13 SELF-JOIN: same dish at lunch and dinner of the same day – lunch leftover that could be re-used
+SELECT ml.menu_date, d.dish_name, wl.portions AS lunch_leftover, pd.portions AS dinner_prepared
+FROM menu ml JOIN menu md ON md.menu_date = ml.menu_date AND ml.meal_type = 'LUNCH' AND md.meal_type = 'DINNER'
+JOIN food_waste wl ON wl.menu_id = ml.menu_id AND wl.waste_type = 'OVERPRODUCTION'
+JOIN food_preparation pd ON pd.menu_id = md.menu_id AND pd.dish_id = wl.dish_id
+JOIN dish d ON d.dish_id = wl.dish_id
+WHERE d.course IN ('MAIN','RICE') ORDER BY ml.menu_date DESC LIMIT 10;
+ menu_date  |      dish_name       | lunch_leftover | dinner_prepared 
+------------+----------------------+----------------+-----------------
+ 2026-11-30 | Paneer Butter Masala |            2.0 |              69
+ 2026-11-29 | Moong Dal            |           47.0 |              66
+ 2026-11-29 | Steamed Rice         |           15.0 |              63
+ 2026-11-28 | Steamed Rice         |           18.0 |              70
+ 2026-11-27 | Steamed Rice         |           10.0 |              62
+ 2026-11-27 | Moong Dal            |           19.0 |              63
+ 2026-11-26 | Steamed Rice         |            4.0 |              66
+ 2026-11-22 | Moong Dal            |           34.0 |              70
+ 2026-11-21 | Jeera Rice           |           20.0 |              58
+ 2026-11-20 | Paneer Butter Masala |            8.0 |              77
+(10 rows)
+
+== Q14 CROSS JOIN: participation matrix meal x diet preference (avg swipes per day)
+SELECT mt.meal_type, dp.diet_pref,
+       ROUND(count(a.student_id)::numeric / NULLIF((SELECT count(DISTINCT menu_date) FROM menu WHERE menu_date <= CURRENT_DATE), 0), 1) AS avg_per_day
+FROM (SELECT DISTINCT meal_type FROM menu) mt CROSS JOIN (SELECT DISTINCT diet_pref FROM student) dp
+LEFT JOIN menu m ON m.meal_type = mt.meal_type
+LEFT JOIN meal_attendance a ON a.menu_id = m.menu_id AND a.student_id IN (SELECT student_id FROM student s WHERE s.diet_pref = dp.diet_pref)
+GROUP BY mt.meal_type, dp.diet_pref ORDER BY 1, 2;
+ meal_type | diet_pref | avg_per_day 
+-----------+-----------+-------------
+ BREAKFAST | JAIN      |         1.3
+ BREAKFAST | NONVEG    |        16.9
+ BREAKFAST | VEG       |        19.5
+ BREAKFAST | VEGAN     |         2.3
+ DINNER    | JAIN      |         2.0
+ DINNER    | NONVEG    |        26.2
+ DINNER    | VEG       |        36.2
+ DINNER    | VEGAN     |         3.9
+ LUNCH     | JAIN      |         2.3
+ LUNCH     | NONVEG    |        39.6
+ LUNCH     | VEG       |        50.3
+ LUNCH     | VEGAN     |         4.8
+ SNACKS    | JAIN      |         1.2
+ SNACKS    | NONVEG    |         9.1
+ SNACKS    | VEG       |        13.1
+ SNACKS    | VEGAN     |         1.8
+(16 rows)
+
+== Q15 RECURSIVE CTE: next 7 days calendar – which meals still have NO menu planned
+WITH RECURSIVE days(d) AS (SELECT CURRENT_DATE UNION ALL SELECT d + 1 FROM days WHERE d < CURRENT_DATE + 6)
+SELECT days.d, mt.meal_type, CASE WHEN m.menu_id IS NULL THEN 'NOT PLANNED' ELSE count(mi.dish_id) || ' dishes' END AS status
+FROM days CROSS JOIN (VALUES ('BREAKFAST'),('LUNCH'),('SNACKS'),('DINNER')) mt(meal_type)
+LEFT JOIN menu m ON m.menu_date = days.d AND m.meal_type = mt.meal_type
+LEFT JOIN menu_item mi ON mi.menu_id = m.menu_id
+GROUP BY days.d, mt.meal_type, m.menu_id ORDER BY 1, array_position(ARRAY['BREAKFAST','LUNCH','SNACKS','DINNER'], mt.meal_type);
+     d      | meal_type |   status    
+------------+-----------+-------------
+ 2026-12-01 | BREAKFAST | 4 dishes
+ 2026-12-01 | LUNCH     | 6 dishes
+ 2026-12-01 | SNACKS    | 2 dishes
+ 2026-12-01 | DINNER    | 6 dishes
+ 2026-12-02 | BREAKFAST | 4 dishes
+ 2026-12-02 | LUNCH     | 6 dishes
+ 2026-12-02 | SNACKS    | 2 dishes
+ 2026-12-02 | DINNER    | 6 dishes
+ 2026-12-03 | BREAKFAST | 4 dishes
+ 2026-12-03 | LUNCH     | 6 dishes
+ 2026-12-03 | SNACKS    | 2 dishes
+ 2026-12-03 | DINNER    | 6 dishes
+ 2026-12-04 | BREAKFAST | 4 dishes
+ 2026-12-04 | LUNCH     | 6 dishes
+ 2026-12-04 | SNACKS    | 2 dishes
+ 2026-12-04 | DINNER    | 6 dishes
+ 2026-12-05 | BREAKFAST | NOT PLANNED
+ 2026-12-05 | LUNCH     | NOT PLANNED
+ 2026-12-05 | SNACKS    | NOT PLANNED
+ 2026-12-05 | DINNER    | NOT PLANNED
+ 2026-12-06 | BREAKFAST | NOT PLANNED
+ 2026-12-06 | LUNCH     | NOT PLANNED
+ 2026-12-06 | SNACKS    | NOT PLANNED
+ 2026-12-06 | DINNER    | NOT PLANNED
+ 2026-12-07 | BREAKFAST | NOT PLANNED
+ 2026-12-07 | LUNCH     | NOT PLANNED
+ 2026-12-07 | SNACKS    | NOT PLANNED
+ 2026-12-07 | DINNER    | NOT PLANNED
+(28 rows)
+
+== Q16 Supplier spend with ROLLUP and price variance vs standard cost
+SELECT COALESCE(s.name, 'ALL SUPPLIERS') AS supplier, COALESCE(i.category, 'ALL') AS category,
+       ROUND(SUM(pl.qty * pl.unit_price), 0) AS spend_inr,
+       ROUND(100.0 * (SUM(pl.qty * pl.unit_price) / SUM(pl.qty * i.unit_cost) - 1), 1) AS price_variance_pct
+FROM purchase p JOIN purchase_line pl USING (purchase_id) JOIN supplier s USING (supplier_id) JOIN ingredient i USING (ingredient_id)
+WHERE p.status = 'RECEIVED' GROUP BY ROLLUP (s.name, i.category) ORDER BY s.name NULLS LAST, i.category NULLS LAST;
+        supplier         | category  | spend_inr | price_variance_pct 
+-------------------------+-----------+-----------+--------------------
+ Daily Bake & Fruits     | BAKERY    |      5664 |               -2.2
+ Daily Bake & Fruits     | FRUIT     |      3679 |                2.2
+ Daily Bake & Fruits     | ALL       |      9343 |               -0.5
+ Fresh Farm Poultry      | MEAT      |     48579 |               -0.5
+ Fresh Farm Poultry      | ALL       |     48579 |               -0.5
+ Gokul Dairy Co-op       | DAIRY     |    227056 |                2.5
+ Gokul Dairy Co-op       | ALL       |    227056 |                2.5
+ Green Valley Vegetables | VEGETABLE |     46360 |                1.1
+ Green Valley Vegetables | ALL       |     46360 |                1.1
+ Metro Wholesale         | OTHER     |     12736 |                1.9
+ Metro Wholesale         | ALL       |     12736 |                1.9
+ Patel Pulses & Spices   | PULSE     |     75604 |                1.9
+ Patel Pulses & Spices   | SPICE     |     15213 |                4.1
+ Patel Pulses & Spices   | ALL       |     90817 |                2.3
+ Royal Oils              | OIL       |     15992 |                0.6
+ Royal Oils              | ALL       |     15992 |                0.6
+ Shree Balaji Grains     | GRAIN     |     97978 |                2.1
+ Shree Balaji Grains     | ALL       |     97978 |                2.1
+ ALL SUPPLIERS           | ALL       |    548860 |                1.9
+(19 rows)
+
+== Q17 Running stock balance of PANEER rebuilt from the ledger (window SUM ORDER BY time) – last 12 movements
+SELECT * FROM (
+  SELECT sm.moved_at, sm.movement_type, sm.qty_change,
+         SUM(sm.qty_change) OVER (ORDER BY sm.moved_at, sm.movement_id) AS running_balance
+  FROM stock_movement sm JOIN ingredient i USING (ingredient_id) WHERE i.ingredient_code = 'PANEER') x
+ORDER BY moved_at DESC LIMIT 12;
+      moved_at       | movement_type | qty_change | running_balance 
+---------------------+---------------+------------+-----------------
+ 2026-11-30 18:45:00 | CONSUMPTION   |     -4.830 |         111.778
+ 2026-11-30 11:45:00 | CONSUMPTION   |     -8.260 |         116.608
+ 2026-11-29 18:45:00 | CONSUMPTION   |     -4.760 |         124.868
+ 2026-11-28 18:45:00 | CONSUMPTION   |     -5.250 |         129.628
+ 2026-11-28 11:45:00 | CONSUMPTION   |     -4.200 |         134.878
+ 2026-11-27 18:45:00 | CONSUMPTION   |     -5.530 |         139.078
+ 2026-11-26 18:45:00 | CONSUMPTION   |     -3.720 |         144.608
+ 2026-11-23 18:45:00 | CONSUMPTION   |     -3.150 |         148.328
+ 2026-11-22 11:45:00 | CONSUMPTION   |     -8.050 |         151.478
+ 2026-11-22 06:00:00 | PURCHASE      |     69.412 |         159.528
+ 2026-11-21 11:45:00 | CONSUMPTION   |     -5.580 |          90.116
+ 2026-11-20 18:45:00 | CONSUMPTION   |     -5.390 |          95.696
+(12 rows)
+
+SELECT stock_qty AS paneer_stock_in_ingredient_table FROM ingredient WHERE ingredient_code = 'PANEER';
+ paneer_stock_in_ingredient_table 
+----------------------------------
+                          111.778
+(1 row)
+
+== Q18 How well does attendance explain demand? correlation (corr) of swipes vs portions served, per meal
+SELECT m.meal_type, ROUND(corr(a.n, c.served)::numeric, 3) AS correlation, count(*) AS meals
+FROM menu m
+JOIN (SELECT menu_id, count(*) AS n FROM meal_attendance GROUP BY 1) a USING (menu_id)
+JOIN (SELECT menu_id, SUM(portions_served) AS served FROM consumption GROUP BY 1) c USING (menu_id)
+GROUP BY m.meal_type;
+ meal_type | correlation | meals 
+-----------+-------------+-------
+ SNACKS    |       0.513 |    42
+ LUNCH     |       0.477 |    43
+ DINNER    |       0.402 |    42
+ BREAKFAST |       0.773 |    43
+(4 rows)
+
+== Q19 Index demo: ledger look-up on 200 000 synthetic movements (EXPLAIN ANALYZE before/after)
+BEGIN;
+BEGIN
+CREATE TEMP TABLE perf_movement AS
+SELECT g AS id, (g % 32) + 1 AS ingredient_id, -1.0 AS qty_change, 'CONSUMPTION'::text AS movement_type,
+       now() - (g % 400) * INTERVAL '1 day' AS moved_at FROM generate_series(1, 200000) g;
+SELECT 200000
+ANALYZE perf_movement;
+ANALYZE
+EXPLAIN ANALYZE SELECT SUM(qty_change) FROM perf_movement WHERE ingredient_id = 17 AND moved_at >= now() - INTERVAL '14 days';
+                                                     QUERY PLAN                                                      
+---------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=5728.57..5728.58 rows=1 width=32) (actual time=15.451..15.452 rows=1 loops=1)
+   ->  Seq Scan on perf_movement  (cost=0.00..5728.00 rows=228 width=5) (actual time=0.046..15.392 rows=250 loops=1)
+         Filter: ((ingredient_id = 17) AND (moved_at >= (now() - '14 days'::interval)))
+         Rows Removed by Filter: 199750
+ Planning Time: 0.093 ms
+ Execution Time: 15.471 ms
+(6 rows)
+
+CREATE INDEX idx_perf_mv ON perf_movement (ingredient_id, moved_at) INCLUDE (qty_change);
+CREATE INDEX
+ANALYZE perf_movement;
+ANALYZE
+EXPLAIN ANALYZE SELECT SUM(qty_change) FROM perf_movement WHERE ingredient_id = 17 AND moved_at >= now() - INTERVAL '14 days';
+                                                          QUERY PLAN                                                           
+-------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=701.43..701.44 rows=1 width=32) (actual time=0.485..0.486 rows=1 loops=1)
+   ->  Bitmap Heap Scan on perf_movement  (cost=11.03..700.80 rows=254 width=5) (actual time=0.070..0.449 rows=250 loops=1)
+         Recheck Cond: ((ingredient_id = 17) AND (moved_at >= (now() - '14 days'::interval)))
+         Heap Blocks: exact=250
+         ->  Bitmap Index Scan on idx_perf_mv  (cost=0.00..10.97 rows=254 width=0) (actual time=0.038..0.038 rows=250 loops=1)
+               Index Cond: ((ingredient_id = 17) AND (moved_at >= (now() - '14 days'::interval)))
+ Planning Time: 0.120 ms
+ Execution Time: 0.546 ms
+(8 rows)
+
+ROLLBACK;
+ROLLBACK

@@ -1,0 +1,257 @@
+Pager usage is off.
+DO $$
+DECLARE r TEXT;
+BEGIN
+  FOREACH r IN ARRAY ARRAY['p5_kitchen','p5_server','p5_procurement','p5_manager','p5_student','p5_admin'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p5_cook_demo') THEN CREATE ROLE p5_cook_demo LOGIN PASSWORD 'Cook#Demo2026'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p5_buyer_demo') THEN CREATE ROLE p5_buyer_demo LOGIN PASSWORD 'Buy#Demo2026'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p5_student_demo') THEN CREATE ROLE p5_student_demo LOGIN PASSWORD 'Stu#Demo2026'; END IF;
+END $$;
+DO
+GRANT p5_kitchen TO p5_cook_demo;
+psql:08_security_rbac.sql:18: NOTICE:  role "p5_cook_demo" has already been granted membership in role "p5_kitchen" by role "postgres"
+GRANT ROLE
+GRANT p5_procurement TO p5_buyer_demo;
+psql:08_security_rbac.sql:18: NOTICE:  role "p5_buyer_demo" has already been granted membership in role "p5_procurement" by role "postgres"
+GRANT ROLE
+GRANT p5_student TO p5_student_demo;
+psql:08_security_rbac.sql:18: NOTICE:  role "p5_student_demo" has already been granted membership in role "p5_student" by role "postgres"
+GRANT ROLE
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+REVOKE
+REVOKE ALL ON ALL PROCEDURES IN SCHEMA public FROM PUBLIC;
+REVOKE
+GRANT USAGE ON SCHEMA public TO p5_kitchen, p5_server, p5_procurement, p5_manager, p5_student, p5_admin;
+GRANT
+GRANT SELECT ON menu, menu_item, dish, recipe, v_kitchen_plan TO p5_kitchen;
+GRANT
+GRANT SELECT (ingredient_id, ingredient_code, name, unit, stock_qty, reorder_level) ON ingredient TO p5_kitchen;
+GRANT
+GRANT EXECUTE ON PROCEDURE sp_prepare_dish TO p5_kitchen;
+GRANT
+GRANT EXECUTE ON FUNCTION fn_forecast_portions(INT, TEXT, DATE) TO p5_kitchen;
+GRANT
+GRANT SELECT ON menu, menu_item, dish TO p5_server;
+GRANT
+GRANT INSERT ON meal_attendance TO p5_server;
+GRANT
+GRANT SELECT (student_id, roll_no, rfid_tag, is_active) ON student TO p5_server;
+GRANT
+GRANT EXECUTE ON PROCEDURE sp_record_service TO p5_server;
+GRANT
+GRANT SELECT ON ingredient, supplier, purchase, purchase_line, stock_movement, v_stock_status TO p5_procurement;
+GRANT
+GRANT INSERT, UPDATE ON supplier, purchase, purchase_line TO p5_procurement;
+GRANT
+GRANT USAGE ON SEQUENCE supplier_supplier_id_seq, purchase_purchase_id_seq TO p5_procurement;
+GRANT
+GRANT EXECUTE ON PROCEDURE sp_receive_purchase, sp_generate_reorders TO p5_procurement;
+GRANT
+GRANT INSERT ON stock_movement TO p5_procurement;
+GRANT
+GRANT USAGE ON SEQUENCE stock_movement_movement_id_seq TO p5_procurement;
+GRANT
+GRANT UPDATE (stock_qty) ON ingredient TO p5_procurement;
+GRANT
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO p5_manager;
+GRANT
+GRANT INSERT, UPDATE, DELETE ON menu, menu_item, dish, recipe TO p5_manager;
+GRANT
+GRANT USAGE ON SEQUENCE menu_menu_id_seq, dish_dish_id_seq TO p5_manager;
+GRANT
+GRANT EXECUTE ON FUNCTION fn_daily_waste_pct(DATE), fn_dish_cost(INT), fn_forecast_portions(INT, TEXT, DATE) TO p5_manager;
+GRANT
+GRANT SELECT ON meal_attendance, menu, menu_item, dish TO p5_student;
+GRANT
+ALTER TABLE meal_attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE
+DROP POLICY IF EXISTS pol_own_meals ON meal_attendance;
+psql:08_security_rbac.sql:55: NOTICE:  policy "pol_own_meals" for relation "meal_attendance" does not exist, skipping
+DROP POLICY
+DROP POLICY IF EXISTS pol_staff_meals ON meal_attendance;
+psql:08_security_rbac.sql:56: NOTICE:  policy "pol_staff_meals" for relation "meal_attendance" does not exist, skipping
+DROP POLICY
+CREATE POLICY pol_own_meals ON meal_attendance FOR SELECT TO p5_student
+  USING (student_id = NULLIF(current_setting('app.student_id', true), '')::int);
+CREATE POLICY
+CREATE POLICY pol_staff_meals ON meal_attendance FOR ALL TO p5_server, p5_manager, p5_admin USING (true) WITH CHECK (true);
+CREATE POLICY
+GRANT SELECT ON subscription, meal_plan_meal TO p5_server;
+GRANT
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO p5_admin;
+GRANT
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO p5_admin;
+GRANT
+--- RBAC 1: cook tries to read ingredient prices -> permission denied (column privilege)
+SET ROLE p5_cook_demo;
+SET
+SELECT name, stock_qty FROM ingredient ORDER BY ingredient_id LIMIT 3;
+         name          | stock_qty 
+-----------------------+-----------
+ Basmati Rice          |   237.124
+ Wheat Flour (Atta)    |   377.022
+ Flattened Rice (Poha) |    28.740
+(3 rows)
+
+SELECT name, unit_cost FROM ingredient LIMIT 1;
+psql:08_security_rbac.sql:68: ERROR:  permission denied for table ingredient
+RESET ROLE;
+RESET
+--- RBAC 2: cook tries to take stock without cooking (direct ledger insert) -> permission denied
+SET ROLE p5_cook_demo;
+SET
+INSERT INTO stock_movement(ingredient_id, qty_change, movement_type) VALUES (17, -5, 'ADJUSTMENT');
+psql:08_security_rbac.sql:73: ERROR:  permission denied for table stock_movement
+RESET ROLE;
+RESET
+--- RBAC 3: procurement cannot read student data
+SET ROLE p5_buyer_demo;
+SET
+SELECT roll_no FROM student LIMIT 1;
+psql:08_security_rbac.sql:78: ERROR:  permission denied for table student
+RESET ROLE;
+RESET
+--- RBAC 4: procurement cannot bypass the ledger even with UPDATE(stock_qty) – the guard trigger stops it
+SET ROLE p5_buyer_demo;
+SET
+UPDATE ingredient SET stock_qty = stock_qty + 100 WHERE ingredient_code = 'PANEER';
+psql:08_security_rbac.sql:83: ERROR:  stock_qty of Paneer can only change through STOCK_MOVEMENT (insert an ADJUSTMENT instead)
+CONTEXT:  PL/pgSQL function trg_fn_ingredient_guard() line 4 at RAISE
+RESET ROLE;
+RESET
+--- RBAC 5: student 5 sees only own meal swipes (RLS)
+SET ROLE p5_student_demo;
+SET
+SET app.student_id = '5';
+SET
+SELECT count(*) AS my_swipes, count(DISTINCT student_id) AS students_visible FROM meal_attendance;
+ my_swipes | students_visible 
+-----------+------------------
+       100 |                1
+(1 row)
+
+RESET app.student_id;
+RESET
+RESET ROLE;
+RESET
+--- Privilege matrix
+SELECT grantee, table_name, string_agg(DISTINCT privilege_type, ',') AS privileges
+FROM information_schema.role_table_grants WHERE grantee LIKE 'p5_%' GROUP BY grantee, table_name ORDER BY grantee, table_name;
+    grantee     |    table_name    |         privileges          
+----------------+------------------+-----------------------------
+ p5_admin       | consumption      | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | dish             | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | food_preparation | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | food_waste       | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | ingredient       | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | meal_attendance  | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | meal_plan        | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | meal_plan_meal   | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | menu             | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | menu_item        | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | purchase         | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | purchase_line    | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | recipe           | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | staff            | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | stock_movement   | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | student          | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | subscription     | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | supplier         | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | v_daily_kpi      | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | v_dish_waste     | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | v_item_balance   | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | v_kitchen_plan   | DELETE,INSERT,SELECT,UPDATE
+ p5_admin       | v_stock_status   | DELETE,INSERT,SELECT,UPDATE
+ p5_kitchen     | dish             | SELECT
+ p5_kitchen     | menu             | SELECT
+ p5_kitchen     | menu_item        | SELECT
+ p5_kitchen     | recipe           | SELECT
+ p5_kitchen     | v_kitchen_plan   | SELECT
+ p5_manager     | consumption      | SELECT
+ p5_manager     | dish             | DELETE,INSERT,SELECT,UPDATE
+ p5_manager     | food_preparation | SELECT
+ p5_manager     | food_waste       | SELECT
+ p5_manager     | ingredient       | SELECT
+ p5_manager     | meal_attendance  | SELECT
+ p5_manager     | meal_plan        | SELECT
+ p5_manager     | meal_plan_meal   | SELECT
+ p5_manager     | menu             | DELETE,INSERT,SELECT,UPDATE
+ p5_manager     | menu_item        | DELETE,INSERT,SELECT,UPDATE
+ p5_manager     | purchase         | SELECT
+ p5_manager     | purchase_line    | SELECT
+ p5_manager     | recipe           | DELETE,INSERT,SELECT,UPDATE
+ p5_manager     | staff            | SELECT
+ p5_manager     | stock_movement   | SELECT
+ p5_manager     | student          | SELECT
+ p5_manager     | subscription     | SELECT
+ p5_manager     | supplier         | SELECT
+ p5_manager     | v_daily_kpi      | SELECT
+ p5_manager     | v_dish_waste     | SELECT
+ p5_manager     | v_item_balance   | SELECT
+ p5_manager     | v_kitchen_plan   | SELECT
+ p5_manager     | v_stock_status   | SELECT
+ p5_procurement | ingredient       | SELECT
+ p5_procurement | purchase         | INSERT,SELECT,UPDATE
+ p5_procurement | purchase_line    | INSERT,SELECT,UPDATE
+ p5_procurement | stock_movement   | INSERT,SELECT
+ p5_procurement | supplier         | INSERT,SELECT,UPDATE
+ p5_procurement | v_stock_status   | SELECT
+ p5_server      | dish             | SELECT
+ p5_server      | meal_attendance  | INSERT
+ p5_server      | meal_plan_meal   | SELECT
+ p5_server      | menu             | SELECT
+ p5_server      | menu_item        | SELECT
+ p5_server      | subscription     | SELECT
+ p5_student     | dish             | SELECT
+ p5_student     | meal_attendance  | SELECT
+ p5_student     | menu             | SELECT
+ p5_student     | menu_item        | SELECT
+(67 rows)
+
+CREATE OR REPLACE FUNCTION fn_dish_search_unsafe(p_name TEXT)
+RETURNS TABLE (dish_code VARCHAR, dish_name VARCHAR) LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT dish_code, dish_name FROM dish WHERE dish_name ILIKE ''%' || p_name || '%''';
+END $$;
+CREATE FUNCTION
+CREATE OR REPLACE FUNCTION fn_dish_search_safe(p_name TEXT)
+RETURNS TABLE (dish_code VARCHAR, dish_name VARCHAR) LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT dish_code, dish_name FROM dish WHERE dish_name ILIKE ''%'' || $1 || ''%''' USING p_name;
+END $$;
+CREATE FUNCTION
+REVOKE ALL ON FUNCTION fn_dish_search_unsafe(TEXT) FROM PUBLIC;
+REVOKE
+--- normal search "paneer"
+SELECT * FROM fn_dish_search_safe('paneer');
+  dish_code  |      dish_name       
+-------------+----------------------
+ PALAKPANEER | Palak Paneer
+ PANEERBM    | Paneer Butter Masala
+ MATARPANEER | Matar Paneer
+(3 rows)
+
+--- UNION payload on the UNSAFE function leaks supplier GSTINs and phone numbers
+SELECT * FROM fn_dish_search_unsafe($$zz' UNION SELECT gstin::varchar, phone FROM supplier --$$);
+    dish_code    | dish_name  
+-----------------+------------
+ 27AAAGG9012C1Z8 | 9822000003
+ 27AAADB1357H1Z3 | 9822000008
+ 27AAACM6789G1Z0 | 9822000007
+ 27AABCF3456D1Z1 | 9822000004
+ 27AAFPP7890E1Z4 | 9822000005
+ 27AAACR2345F1Z7 | 9822000006
+ 27AAGCG5678B1Z2 | 9822000002
+ 27AABCS1234A1Z5 | 9822000001
+(8 rows)
+
+--- same payload on the SAFE function -> 0 rows
+SELECT * FROM fn_dish_search_safe($$zz' UNION SELECT gstin::varchar, phone FROM supplier --$$);
+ dish_code | dish_name 
+-----------+-----------
+(0 rows)
+
